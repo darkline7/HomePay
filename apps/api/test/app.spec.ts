@@ -26,7 +26,12 @@ describe('Family Payment Circle API - Core Business & Security Rules', () => {
     const prismaMock = {
       user: { findUnique: jest.fn().mockResolvedValue(null) },
     } as any;
-    const authService = new AuthService(prismaMock, { sign: jest.fn() } as any, { log: jest.fn() } as any);
+    const authService = new AuthService(
+      prismaMock,
+      { sign: jest.fn() } as any,
+      { log: jest.fn() } as any,
+      new RedisService(),
+    );
 
     await expect(
       authService.register({
@@ -98,6 +103,17 @@ describe('Family Payment Circle API - Core Business & Security Rules', () => {
   });
 
   it('credits child wallet, notifies child, and logs audit when parent approves a chore', async () => {
+    const txMock = {
+      chore: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      pool: {
+        update: jest.fn().mockResolvedValue({}),
+      },
+      transaction: {
+        create: jest.fn().mockResolvedValue({}),
+      },
+    };
     const prismaMock = {
       chore: {
         findFirst: jest.fn().mockResolvedValue({
@@ -109,16 +125,11 @@ describe('Family Payment Circle API - Core Business & Security Rules', () => {
           status: ChoreStatus.SUBMITTED,
           assignedToMember: { id: 'm-child', userId: 'u-child', displayName: 'Bé Bi' },
         }),
-        update: jest.fn().mockReturnValue('chore-update-op'),
       },
       pool: {
         findFirst: jest.fn().mockResolvedValue({ id: 'pool-child', balance: 100000 }),
-        update: jest.fn().mockReturnValue('pool-update-op'),
       },
-      transaction: {
-        create: jest.fn().mockReturnValue('tx-create-op'),
-      },
-      $transaction: jest.fn().mockResolvedValue([{ id: 'chore-1', status: ChoreStatus.APPROVED }]),
+      $transaction: jest.fn().mockImplementation(async (cb: any) => cb(txMock)),
     } as any;
 
     const auditMock = { log: jest.fn().mockResolvedValue({}) } as any;

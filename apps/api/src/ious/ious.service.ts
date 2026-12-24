@@ -138,6 +138,24 @@ export class IousService {
     }
 
     const paidByMemberId = dto.paidByMemberId || actorMember.id;
+
+    const participantIds = dto.participants.map((p) => p.memberId);
+    if (new Set(participantIds).size !== participantIds.length) {
+      throw new BadRequestException('Không được trùng người tham gia chia chi.');
+    }
+
+    const requiredMemberIds = [...new Set([paidByMemberId, ...participantIds])];
+    const circleMembers = await this.prisma.circleMember.findMany({
+      where: { circleId, id: { in: requiredMemberIds } },
+      select: { id: true },
+    });
+    const validIds = new Set(circleMembers.map((m) => m.id));
+    for (const id of requiredMemberIds) {
+      if (!validIds.has(id)) {
+        throw new BadRequestException('Có thành viên không thuộc vòng tròn này.');
+      }
+    }
+
     const hasCustomRatios = dto.participants.some((p) => p.ratioPercent !== undefined);
 
     let splitsData: Array<{ memberId: string; ratioPercent: number; shareAmount: number }>;
@@ -155,13 +173,16 @@ export class IousService {
           shareAmount: Math.round((dto.totalAmount * ratio) / 100),
         };
       });
+      const diff = dto.totalAmount - splitsData.reduce((acc, s) => acc + s.shareAmount, 0);
+      splitsData[splitsData.length - 1].shareAmount += diff;
     } else {
       const equalRatio = Math.round((100 / dto.participants.length) * 100) / 100;
-      const equalAmount = Math.round(dto.totalAmount / dto.participants.length);
-      splitsData = dto.participants.map((p) => ({
+      const baseAmount = Math.floor(dto.totalAmount / dto.participants.length);
+      const remainder = dto.totalAmount - baseAmount * dto.participants.length;
+      splitsData = dto.participants.map((p, index) => ({
         memberId: p.memberId,
         ratioPercent: equalRatio,
-        shareAmount: equalAmount,
+        shareAmount: baseAmount + (index < remainder ? 1 : 0),
       }));
     }
 
@@ -185,7 +206,16 @@ export class IousService {
     });
   }
 
-  async settleSplit(circleId: string, splitId: string, actorUserId: string) {
+  async settleSplit(
+    circleId: string,
+    splitId: string,
+    actorUserId: string,
+    actorMember: { id: string; role: string },
+  ) {
+    if (actorMember.role === CircleRole.CHILD) {
+      throw new ForbiddenException('Chế độ Két sắt: trẻ em không được tất toán nợ nội bộ.');
+    }
+
     const split = await this.prisma.iOUSplit.findUnique({
       where: { id: splitId },
       include: {
@@ -196,14 +226,27 @@ export class IousService {
     if (!split || split.iou.circleId !== circleId) {
       throw new NotFoundException('Không tìm thấy khoản nợ nội bộ.');
     }
+
+    const isPayer = split.iou.paidByMemberId === actorMember.id;
+    const isDebtor = split.memberId === actorMember.id;
+    if (!isPayer && !isDebtor) {
+      throw new ForbiddenException('Chỉ người trả hộ hoặc người nợ mới được tất toán khoản này.');
+    }
+
     if (split.settled) {
       return split;
     }
 
-    const updated = await this.prisma.iOUSplit.update({
-      where: { id: splitId },
+    const settleOp = await this.prisma.iOUSplit.updateMany({
+      where: { id: splitId, settled: false },
       data: { settled: true, settledAt: new Date() },
     });
+    if (settleOp.count === 0) {
+      const latest = await this.prisma.iOUSplit.findUnique({ where: { id: splitId } });
+      return latest ?? split;
+    }
+
+    const updated = await this.prisma.iOUSplit.findUnique({ where: { id: splitId } });
 
     await this.notifications.notifyUser({
       circleId,

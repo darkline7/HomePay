@@ -26,9 +26,9 @@ export class IousController {
   settle(
     @Param('circleId') circleId: string,
     @Param('splitId') splitId: string,
-    @Request() req: { user: { userId: string } },
+    @Request() req: { user: { userId: string }; circleMember: { id: string; role: string } },
   ) {
-    return this.iousService.settleSplit(circleId, splitId, req.user.userId);
+    return this.iousService.settleSplit(circleId, splitId, req.user.userId, req.circleMember);
   }
 }
 

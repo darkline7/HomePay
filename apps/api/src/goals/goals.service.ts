@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -73,6 +74,13 @@ export class GoalsService {
       actorMember.role === CircleRole.CHILD ? actorMember.id : (dto.memberId ?? actorMember.id);
     const bonusRate = actorMember.role === CircleRole.CHILD ? 0 : (dto.bonusRatePercent ?? 0);
 
+    const targetMember = await this.prisma.circleMember.findFirst({
+      where: { id: memberId, circleId },
+    });
+    if (!targetMember) {
+      throw new BadRequestException('Thành viên không thuộc vòng tròn này.');
+    }
+
     return this.prisma.goal.create({
       data: {
         circleId,
@@ -100,13 +108,20 @@ export class GoalsService {
       throw new ForbiddenException('Chế độ Két sắt: con chỉ nạp vào mục tiêu của mình.');
     }
 
-    const sourcePool = dto.poolId
-      ? await this.prisma.pool.findFirst({ where: { id: dto.poolId, circleId } })
-      : await this.prisma.pool.findFirst({
-          where: { circleId, ownerMemberId: goal.memberId, type: PoolType.ALLOWANCE },
-        });
+    let sourcePool;
+    if (dto.poolId) {
+      sourcePool = await this.prisma.pool.findFirst({ where: { id: dto.poolId, circleId } });
+      if (!sourcePool) throw new NotFoundException('Không tìm thấy ví/quỹ nguồn để nạp mục tiêu.');
+      if (actorMember.role === CircleRole.CHILD && sourcePool.ownerMemberId !== actorMember.id) {
+        throw new ForbiddenException('Chế độ Két sắt: con chỉ được nạp mục tiêu từ ví của chính mình.');
+      }
+    } else {
+      sourcePool = await this.prisma.pool.findFirst({
+        where: { circleId, ownerMemberId: goal.memberId, type: PoolType.ALLOWANCE },
+      });
+      if (!sourcePool) throw new NotFoundException('Không tìm thấy ví/quỹ nguồn để nạp mục tiêu.');
+    }
 
-    if (!sourcePool) throw new NotFoundException('Không tìm thấy ví/quỹ nguồn để nạp mục tiêu.');
     if (sourcePool.balance < dto.amount) {
       throw new BadRequestException('Số dư ví không đủ để nạp vào mục tiêu.');
     }
@@ -114,16 +129,24 @@ export class GoalsService {
     const nextAmount = goal.currentAmount + dto.amount;
     const completed = nextAmount >= goal.targetAmount;
 
-    const [updatedGoal] = await this.prisma.$transaction([
-      this.prisma.goal.update({
-        where: { id: goal.id },
-        data: { currentAmount: nextAmount, completed },
-      }),
-      this.prisma.pool.update({
-        where: { id: sourcePool.id },
+    const updatedGoal = await this.prisma.$transaction(async (tx) => {
+      const poolOp = await tx.pool.updateMany({
+        where: { id: sourcePool.id, balance: { gte: dto.amount } },
         data: { balance: { decrement: dto.amount } },
-      }),
-      this.prisma.transaction.create({
+      });
+      if (poolOp.count === 0) {
+        throw new BadRequestException('Số dư ví không đủ để nạp vào mục tiêu.');
+      }
+
+      const goalOp = await tx.goal.updateMany({
+        where: { id: goal.id, currentAmount: goal.currentAmount },
+        data: { currentAmount: nextAmount, completed },
+      });
+      if (goalOp.count === 0) {
+        throw new ConflictException('Mục tiêu vừa được cập nhật bởi một giao dịch khác.');
+      }
+
+      await tx.transaction.create({
         data: {
           circleId,
           poolId: sourcePool.id,
@@ -134,8 +157,10 @@ export class GoalsService {
           category: 'savings',
           note: `Tiết kiệm cho mục tiêu: ${goal.title}`,
         },
-      }),
-    ]);
+      });
+
+      return { ...goal, currentAmount: nextAmount, completed };
+    });
 
     if (completed && !goal.completed) {
       await this.notifications.notifyParentsInCircle({

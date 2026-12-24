@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -116,16 +117,31 @@ export class AllowancesService {
     const now = new Date();
     const nextPayAt = addFrequencyDate(now, allowance.frequency as AllowanceFrequency);
 
-    await this.prisma.$transaction([
-      this.prisma.pool.update({
-        where: { id: allowance.sourcePoolId },
+    await this.prisma.$transaction(async (tx) => {
+      const sourceOp = await tx.pool.updateMany({
+        where: { id: allowance.sourcePoolId, balance: { gte: allowance.amount } },
         data: { balance: { decrement: allowance.amount } },
-      }),
-      this.prisma.pool.update({
+      });
+      if (sourceOp.count === 0) {
+        throw new BadRequestException('Số dư quỹ nguồn không đủ để trả tiêu vặt.');
+      }
+
+      const allowanceOp = await tx.allowance.updateMany({
+        where: {
+          id: allowance.id,
+          OR: [{ lastPaidAt: null }, { nextPayAt: { lte: now } }],
+        },
+        data: { lastPaidAt: now, nextPayAt },
+      });
+      if (allowanceOp.count === 0) {
+        throw new ConflictException('Tiêu vặt đã được trả trong kỳ hiện tại.');
+      }
+
+      await tx.pool.update({
         where: { id: allowance.targetPoolId },
         data: { balance: { increment: allowance.amount } },
-      }),
-      this.prisma.transaction.create({
+      });
+      await tx.transaction.create({
         data: {
           circleId,
           poolId: allowance.targetPoolId,
@@ -137,12 +153,8 @@ export class AllowancesService {
           note: `Tiêu vặt định kỳ (${allowance.frequency})`,
           occurredAt: now,
         },
-      }),
-      this.prisma.allowance.update({
-        where: { id: allowance.id },
-        data: { lastPaidAt: now, nextPayAt },
-      }),
-    ]);
+      });
+    });
 
     await this.notifications.notifyUser({
       circleId,

@@ -45,6 +45,25 @@ export class RedisService implements OnModuleDestroy {
     this.memoryCache.set(key, { value, expiresAt: Date.now() + ttlSeconds * 1000 });
   }
 
+  async increment(key: string, ttlSeconds: number): Promise<number> {
+    if (this.client && this.client.status === 'ready') {
+      const count = await this.client.incr(key);
+      if (count === 1) {
+        await this.client.expire(key, ttlSeconds);
+      }
+      return count;
+    }
+    const now = Date.now();
+    let entry = this.memoryCache.get(key);
+    if (!entry || now > entry.expiresAt) {
+      entry = { value: '0', expiresAt: now + ttlSeconds * 1000 };
+      this.memoryCache.set(key, entry);
+    }
+    const count = Number(entry.value) + 1;
+    entry.value = String(count);
+    return count;
+  }
+
   async delByPrefix(prefix: string): Promise<void> {
     for (const key of this.memoryCache.keys()) {
       if (key.startsWith(prefix)) {

@@ -21,6 +21,9 @@ import { PrismaService } from '../prisma/prisma.module';
 import { AuditService } from '../audit/audit.module';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
 import { JwtStrategy } from './jwt.strategy';
+import { getJwtSecret } from './jwt-secret';
+import { RedisService } from '../redis/redis.module';
+import { enforceRateLimit } from '../common/rate-limit';
 
 @Injectable()
 export class AuthService {
@@ -28,10 +31,14 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly auditService: AuditService,
+    private readonly redis: RedisService,
   ) {}
 
   async register(dto: RegisterDto) {
-    const existing = await this.prisma.user.findUnique({ where: { email: dto.email.toLowerCase() } });
+    const email = dto.email.toLowerCase();
+    await enforceRateLimit(this.redis, `rl:auth:register:${email}`, 5, 3600);
+
+    const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
       throw new ConflictException('Email đã được đăng ký.');
     }
@@ -45,7 +52,7 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(dto.password, 10);
     const user = await this.prisma.user.create({
       data: {
-        email: dto.email.toLowerCase(),
+        email,
         passwordHash,
         fullName: dto.fullName.trim(),
         age: dto.age ?? null,
@@ -57,7 +64,10 @@ export class AuthService {
   }
 
   async login(dto: LoginDto) {
-    const user = await this.prisma.user.findUnique({ where: { email: dto.email.toLowerCase() } });
+    const email = dto.email.toLowerCase();
+    await enforceRateLimit(this.redis, `rl:auth:login:${email}`, 5, 900);
+
+    const user = await this.prisma.user.findUnique({ where: { email } });
     if (!user) {
       throw new UnauthorizedException('Email hoặc mật khẩu không đúng.');
     }
@@ -151,7 +161,7 @@ export class AuthController {
   imports: [
     PassportModule,
     JwtModule.register({
-      secret: process.env.JWT_SECRET || 'homepay-dev-jwt-secret-change-in-production',
+      secret: getJwtSecret(),
       signOptions: { expiresIn: process.env.JWT_EXPIRES_IN || '7d' },
     }),
   ],
