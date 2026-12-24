@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "Family Payment Circle",
+    "slug": "family-payment-circle",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "homepay",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "vn.homepay.familycircle"
+    },
+    "android": {
+      "package": "vn.homepay.familycircle"
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}
