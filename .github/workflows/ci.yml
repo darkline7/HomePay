@@ -30,6 +30,8 @@ jobs:
           npm run build:api
 
       - name: Run API tests
+        env:
+          JWT_SECRET: ci-test-jwt-secret-not-for-production
         run: npm run test:api
 
       - name: Typecheck Mobile App

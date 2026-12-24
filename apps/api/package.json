@@ -51,6 +51,7 @@
     "moduleFileExtensions": ["js", "json", "ts"],
     "rootDir": ".",
     "testRegex": ".*\\.spec\\.ts$",
+    "setupFiles": ["<rootDir>/test/jest.setup.ts"],
     "transform": {
       "^.+\\.ts$": "ts-jest"
     },

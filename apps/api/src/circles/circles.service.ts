@@ -5,10 +5,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { randomInt } from 'crypto';
 import { IsEnum, IsOptional, IsString, MinLength } from 'class-validator';
 import { AuditAction, CircleRole, PoolType } from '@homepay/shared';
 import { PrismaService } from '../prisma/prisma.module';
 import { AuditService } from '../audit/audit.module';
+import { RedisService } from '../redis/redis.module';
+import { enforceRateLimit } from '../common/rate-limit';
 
 export class CreateCircleDto {
   @IsString()
@@ -25,10 +28,6 @@ export class JoinCircleDto {
   inviteCode: string;
 
   @IsOptional()
-  @IsEnum(CircleRole)
-  role?: CircleRole;
-
-  @IsOptional()
   @IsString()
   displayName?: string;
 }
@@ -42,7 +41,7 @@ function generateInviteCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = 'FPC-';
   for (let i = 0; i < 6; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+    code += chars[randomInt(chars.length)];
   }
   return code;
 }
@@ -52,6 +51,7 @@ export class CirclesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
+    private readonly redis: RedisService,
   ) {}
 
   async createCircle(userId: string, dto: CreateCircleDto) {
@@ -112,6 +112,8 @@ export class CirclesService {
   }
 
   async joinCircle(userId: string, dto: JoinCircleDto) {
+    await enforceRateLimit(this.redis, `rl:circles:join:${userId}`, 10, 3600);
+
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('Không tìm thấy người dùng.');
 
@@ -125,24 +127,19 @@ export class CirclesService {
     });
     if (existing) throw new ConflictException('Bạn đã là thành viên của vòng tròn này.');
 
-    let requestedRole = dto.role ?? CircleRole.MEMBER;
-    if (requestedRole === CircleRole.OWNER) {
-      requestedRole = CircleRole.MEMBER;
-    }
-    if (user.age !== null && user.age < 18) {
-      requestedRole = CircleRole.CHILD;
-    }
+    const assignedRole =
+      user.age !== null && user.age < 18 ? CircleRole.CHILD : CircleRole.MEMBER;
 
     const member = await this.prisma.circleMember.create({
       data: {
         circleId: circle.id,
         userId,
-        role: requestedRole,
+        role: assignedRole,
         displayName: dto.displayName?.trim() || user.fullName,
       },
     });
 
-    if (requestedRole === CircleRole.CHILD) {
+    if (assignedRole === CircleRole.CHILD) {
       await this.prisma.pool.create({
         data: {
           circleId: circle.id,
@@ -160,7 +157,7 @@ export class CirclesService {
       action: AuditAction.JOIN_CIRCLE,
       entity: 'CircleMember',
       entityId: member.id,
-      metadata: { role: requestedRole },
+      metadata: { role: assignedRole },
     });
 
     return { circle, member };

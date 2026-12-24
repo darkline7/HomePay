@@ -70,6 +70,19 @@ export class TransactionsService {
     }
 
     const txType = dto.type ?? TransactionType.EXPENSE;
+
+    const serverOnlyTypes: TransactionType[] = [
+      TransactionType.CHORE_REWARD,
+      TransactionType.ALLOWANCE_CREDIT,
+      TransactionType.GOAL_DEPOSIT,
+    ];
+    if (serverOnlyTypes.includes(txType)) {
+      throw new ForbiddenException('Loại giao dịch này chỉ do hệ thống tạo.');
+    }
+    if (actorMember.role === CircleRole.CHILD && txType !== TransactionType.EXPENSE) {
+      throw new ForbiddenException('Chế độ Két sắt: trẻ em chỉ được tạo giao dịch chi tiêu.');
+    }
+
     const paidByMemberId =
       actorMember.role === CircleRole.CHILD ? actorMember.id : (dto.paidByMemberId ?? actorMember.id);
 

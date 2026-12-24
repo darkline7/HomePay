@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -182,20 +183,24 @@ export class ChoresService {
       });
     }
 
-    const [approvedChore] = await this.prisma.$transaction([
-      this.prisma.chore.update({
-        where: { id: choreId },
+    const reviewedAt = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      const approveOp = await tx.chore.updateMany({
+        where: { id: choreId, status: ChoreStatus.SUBMITTED },
         data: {
           status: ChoreStatus.APPROVED,
           reviewedByMemberId: reviewerMemberId,
-          reviewedAt: new Date(),
+          reviewedAt,
         },
-      }),
-      this.prisma.pool.update({
+      });
+      if (approveOp.count === 0) {
+        throw new ConflictException('Nhiệm vụ đã được xử lý (duyệt hoặc từ chối) trước đó.');
+      }
+      await tx.pool.update({
         where: { id: childPool.id },
         data: { balance: { increment: chore.rewardAmount } },
-      }),
-      this.prisma.transaction.create({
+      });
+      await tx.transaction.create({
         data: {
           circleId,
           poolId: childPool.id,
@@ -206,8 +211,15 @@ export class ChoresService {
           category: 'savings',
           note: `Thưởng nhiệm vụ: ${chore.title}`,
         },
-      }),
-    ]);
+      });
+    });
+
+    const approvedChore = {
+      ...chore,
+      status: ChoreStatus.APPROVED,
+      reviewedByMemberId: reviewerMemberId,
+      reviewedAt,
+    };
 
     await this.notifications.notifyUser({
       circleId,
